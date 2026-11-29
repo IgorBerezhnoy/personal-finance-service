@@ -6,9 +6,8 @@ import com.personalfinance.service.AuthService;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.util.List;
-import java.util.NoSuchElementException;
-import java.util.Scanner;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
 
 public class ConsoleApp {
     private final Scanner scanner;
@@ -62,6 +61,9 @@ public class ConsoleApp {
             case "category-list" -> handleListCategories();
             case "budget-set" -> handleSetBudget();
             case "budget-list" -> handleListBudgets();
+            case "stats" -> handleShowStatistics();
+            case "budget-status" -> handleBudgetStatus();
+            case "filter" -> handleFilterTransactions();
 
             case "exit" -> {
                 System.out.println("Завершение программы...");
@@ -169,7 +171,8 @@ public class ConsoleApp {
 
         for (Category category : wallet.getCategories()) {
             if (category.getType() == type
-                    && category.getName().trim().equalsIgnoreCase(categoryName)) {
+                    && Category.normalizeName(category.getName())
+                            .equals(Category.normalizeName(categoryName))) {
                 selectedCategory = category;
                 break;
             }
@@ -189,10 +192,32 @@ public class ConsoleApp {
             System.out.println("Операция успешно добавлена!");
             System.out.println("Текущий баланс: " + wallet.getBalance());
 
-            if (type == TransactionType.EXPENSE
-                    && wallet.getBudgets().containsKey(categoryName)
-                    && wallet.isBudgetExceeded(categoryName)) {
-                System.out.println("Внимание: превышен бюджет категории " + categoryName);
+            if (type == TransactionType.EXPENSE) {
+                Budget selectedBudget = null;
+
+                for (Budget budget : wallet.getBudgets().values()) {
+                    if (Category.normalizeName(budget.getCategory().getName())
+                            .equals(Category.normalizeName(categoryName))) {
+                        selectedBudget = budget;
+                        break;
+                    }
+                }
+
+                if (selectedBudget != null) {
+                    BigDecimal limit = selectedBudget.getLimit();
+                    BigDecimal spent = wallet.getExpensesByCategory(categoryName);
+
+                    if (spent.compareTo(limit) > 0) {
+                        System.out.println(
+                                "Внимание: превышен бюджет категории " + categoryName);
+                    } else if (limit.compareTo(BigDecimal.ZERO) > 0
+                            && spent.compareTo(
+                                    limit.multiply(new BigDecimal("0.8"))) >= 0) {
+                        System.out.println(
+                                "Предупреждение: использовано 80% или больше бюджета категории "
+                                        + categoryName);
+                    }
+                }
             }
 
         } catch (IllegalArgumentException e) {
@@ -231,9 +256,7 @@ public class ConsoleApp {
                     transaction.getAmount(),
                     transaction.getCategory(),
                     transaction.getCreatedAt().format(
-                            java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
-                    )
-            );
+                            java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")));
         }
     }
 
@@ -248,16 +271,16 @@ public class ConsoleApp {
         System.out.print("Название категории: ");
         String name = scanner.nextLine().trim();
 
-        System.out.print("Тип категории (income/expense): ");
+        System.out.print("Тип категории (доходы/расходы): ");
         String input = scanner.nextLine().trim().toLowerCase();
 
         TransactionType type;
 
         switch (input) {
-            case "income" -> type = TransactionType.INCOME;
-            case "expense" -> type = TransactionType.EXPENSE;
+            case "доходы" -> type = TransactionType.INCOME;
+            case "расходы" -> type = TransactionType.EXPENSE;
             default -> {
-                System.out.println("Ошибка: укажите income или expense.");
+                System.out.println("Ошибка: укажите 'доходы' или 'расходы'.");
                 return;
             }
         }
@@ -311,15 +334,9 @@ public class ConsoleApp {
         System.out.print("Название категории расходов: ");
         String name = scanner.nextLine().trim();
 
-        Category category = null;
-
-        for (Category item : wallet.getCategories()) {
-            if (item.getType() == TransactionType.EXPENSE
-                    && item.getName().trim().equalsIgnoreCase(name)) {
-                category = item;
-                break;
-            }
-        }
+        Category category = name.isBlank()
+                ? null
+                : wallet.findCategory(name, TransactionType.EXPENSE);
 
         if (category == null) {
             System.out.println("Ошибка: категория расходов не найдена.");
@@ -346,8 +363,8 @@ public class ConsoleApp {
             Budget existingBudget = null;
 
             for (Budget budget : wallet.getBudgets().values()) {
-                if (budget.getCategory().getName()
-                        .trim().equalsIgnoreCase(category.getName())) {
+                if (Category.normalizeName(budget.getCategory().getName())
+                        .equals(Category.normalizeName(category.getName()))) {
                     existingBudget = budget;
                     break;
                 }
@@ -400,6 +417,153 @@ public class ConsoleApp {
         }
     }
 
+    private void handleShowStatistics() {
+        User user = authService.getCurrentUser();
+
+        if (user == null) {
+            System.out.println("Сначала войдите в учётную запись.");
+            return;
+        }
+
+        Wallet wallet = user.getWallet();
+
+        System.out.println("=== Финансовая статистика ===");
+        System.out.println("Общий доход: " + wallet.getTotalIncome());
+        System.out.println("Общий расход: " + wallet.getTotalExpenses());
+        System.out.println("Текущий баланс: " + wallet.getBalance());
+
+        System.out.println("\nРасходы по категориям:");
+
+        boolean hasExpenses = false;
+
+        for (Category category : wallet.getCategories()) {
+            if (category.getType() != TransactionType.EXPENSE) {
+                continue;
+            }
+
+            BigDecimal spent = wallet.getExpensesByCategory(category.getName());
+
+            if (spent.compareTo(BigDecimal.ZERO) > 0) {
+                System.out.println(category.getName() + ": " + spent);
+                hasExpenses = true;
+            }
+        }
+
+        if (!hasExpenses) {
+            System.out.println("Расходов пока нет.");
+        }
+    }
+
+    private void handleBudgetStatus() {
+        User user = authService.getCurrentUser();
+
+        if (user == null) {
+            System.out.println("Сначала войдите в учётную запись.");
+            return;
+        }
+
+        Wallet wallet = user.getWallet();
+
+        if (wallet.getBudgets().isEmpty()) {
+            System.out.println("У вас пока нет установленных бюджетов.");
+            return;
+        }
+
+        System.out.println("=== Состояние бюджетов ===");
+
+        for (Budget budget : wallet.getBudgets().values()) {
+            String categoryName = budget.getCategory().getName();
+            BigDecimal limit = budget.getLimit();
+            BigDecimal spent = wallet.getExpensesByCategory(categoryName);
+            BigDecimal remaining = limit.subtract(spent);
+
+            System.out.println("\nКатегория: " + categoryName);
+            System.out.println("Лимит: " + limit);
+            System.out.println("Потрачено: " + spent);
+            System.out.println("Осталось: " + remaining);
+
+            if (spent.compareTo(limit) > 0) {
+                System.out.println("ВНИМАНИЕ: бюджет превышен!");
+            } else if (limit.compareTo(BigDecimal.ZERO) > 0
+                    && spent.compareTo(limit.multiply(new BigDecimal("0.8"))) >= 0) {
+                System.out.println("Предупреждение: использовано 80% или больше бюджета.");
+            }
+        }
+    }
+
+    private void handleFilterTransactions() {
+        User user = authService.getCurrentUser();
+
+        if (user == null) {
+            System.out.println("Сначала войдите в учётную запись.");
+            return;
+        }
+
+        System.out.print("Введите категории через запятую: ");
+        String input = scanner.nextLine();
+
+        Set<String> selectedCategories = new HashSet<>();
+
+        for (String name : input.split(",")) {
+            if (!name.isBlank()) {
+                selectedCategories.add(Category.normalizeName(name));
+            }
+        }
+
+        if (selectedCategories.isEmpty()) {
+            System.out.println("Ошибка: укажите хотя бы одну категорию.");
+            return;
+        }
+
+        List<Transaction> filtered = new ArrayList<>();
+        BigDecimal totalIncome = BigDecimal.ZERO;
+        BigDecimal totalExpenses = BigDecimal.ZERO;
+
+        for (Transaction transaction : user.getWallet().getTransactions()) {
+            String categoryName = Category.normalizeName(transaction.getCategory());
+
+            if (!selectedCategories.contains(categoryName)) {
+                continue;
+            }
+
+            filtered.add(transaction);
+
+            if (transaction.getType() == TransactionType.INCOME) {
+                totalIncome = totalIncome.add(transaction.getAmount());
+            } else if (transaction.getType() == TransactionType.EXPENSE) {
+                totalExpenses = totalExpenses.add(transaction.getAmount());
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            System.out.println("Операций по выбранным категориям не найдено.");
+            return;
+        }
+
+        System.out.println("=== Операции по выбранным категориям ===");
+
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
+
+        for (int i = 0; i < filtered.size(); i++) {
+            Transaction transaction = filtered.get(i);
+
+            String type = transaction.getType() == TransactionType.INCOME
+                    ? "Доход"
+                    : "Расход";
+
+            System.out.printf(
+                    "%d. %s | %s | %s | %s%n",
+                    i + 1,
+                    type,
+                    transaction.getAmount(),
+                    transaction.getCategory(),
+                    transaction.getCreatedAt().format(formatter));
+        }
+
+        System.out.println("Всего доходов: " + totalIncome);
+        System.out.println("Всего расходов: " + totalExpenses);
+    }
+
     private static void printHelp() {
         System.out.println("""
                 Доступные команды:
@@ -408,14 +572,18 @@ public class ConsoleApp {
                   login         - Войти в учётную запись
                   logout        - Выйти из учётной записи
                   balance       - Посмотреть баланс кошелька
-                
+
                   income        - Добавить доход
                   expense       - Добавить расход
                   transactions  - Посмотреть историю операций
-                
+
                   category-add  - Создать категорию доходов или расходов
                   category-list - Показать список категорий
-                
+
+                  stats         - Показать доходы, расходы и финансовую статистику
+                  budget-status - Проверить состояние бюджетов и предупреждения
+                  filter        - Найти операции по одной или нескольким категориям
+
                   budget-set    - Установить или изменить лимит расходов
                   budget-list   - Показать бюджеты и оставшиеся средства
                   exit          - Сохранить данные и завершить программу
