@@ -89,6 +89,11 @@ public class Wallet {
         }
         String categoryName = budget.getCategory().getName();
 
+        if (findCategory(categoryName, TransactionType.EXPENSE) == null) {
+            throw new IllegalArgumentException(
+                    "Категория расходов '" + categoryName + "' не найдена в кошельке");
+        }
+
         if (findBudget(categoryName) != null) {
             throw new IllegalArgumentException("Бюджет для категории " + categoryName + " уже существует");
         }
@@ -219,10 +224,60 @@ public class Wallet {
     }
 
     public void removeCategory(Category category) {
-        if (!categories.remove(category)) {
-            throw new IllegalArgumentException(
-                    "Категория не найдена"
-            );
+        if (!categories.contains(category)) {
+            throw new IllegalArgumentException("Категория не найдена");
+        }
+        validateCategoryUnused(category);
+        categories.remove(category);
+    }
+
+    public Category updateCategory(Category category, String newName, TransactionType newType) {
+        int index = categories.indexOf(category);
+        if (index < 0) {
+            throw new IllegalArgumentException("Категория не найдена");
+        }
+
+        Category updated = new Category(newType, newName);
+        Category duplicate = findCategory(updated.getName(), newType);
+        if (duplicate != null && duplicate != category) {
+            throw new IllegalArgumentException("Категория '" + updated.getName() + "' уже существует");
+        }
+        if (newType != category.getType()) {
+            validateCategoryUnused(category);
+        }
+
+        String oldName = Category.normalizeName(category.getName());
+        Budget budget = category.getType() == TransactionType.EXPENSE
+                ? findBudget(category.getName())
+                : null;
+
+        // Меняется только название категории; суммы, типы и даты операций сохраняются.
+        for (int i = 0; i < transactions.size(); i++) {
+            Transaction transaction = transactions.get(i);
+            if (transaction.getType() == category.getType()
+                    && Category.normalizeName(transaction.getCategory()).equals(oldName)) {
+                transactions.set(i, new Transaction(transaction.getAmount(), transaction.getType(),
+                        updated.getName(), transaction.getCreatedAt()));
+            }
+        }
+        categories.set(index, updated);
+        if (budget != null) {
+            budgets.remove(budget.getCategory().getName());
+            budgets.put(updated.getName(), new Budget(updated, budget.getLimit()));
+        }
+        return updated;
+    }
+
+    private void validateCategoryUnused(Category category) {
+        String name = Category.normalizeName(category.getName());
+        for (Transaction transaction : transactions) {
+            if (transaction.getType() == category.getType()
+                    && Category.normalizeName(transaction.getCategory()).equals(name)) {
+                throw new IllegalStateException("Категория используется в операциях");
+            }
+        }
+        if (category.getType() == TransactionType.EXPENSE && findBudget(category.getName()) != null) {
+            throw new IllegalStateException("Для категории установлен бюджет");
         }
     }
 

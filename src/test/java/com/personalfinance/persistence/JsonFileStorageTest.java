@@ -87,16 +87,21 @@ class JsonFileStorageTest {
     @Test
     void rejectsOrphanBudgetAndRestoresWalletAfterCategoryIsRegistered() throws IOException {
         User original = emptyUser("alice");
-        original.getWallet().addBudget(new Budget(new Category(TransactionType.EXPENSE, "Отдельная"), BigDecimal.ZERO));
+        Category category = new Category(TransactionType.EXPENSE, "Отдельная");
+        original.getWallet().addCategory(category);
+        original.getWallet().addBudget(new Budget(category, BigDecimal.ZERO));
         original.getWallet().addTransaction(new Transaction(new BigDecimal("10.00"),
                 TransactionType.EXPENSE, "Без категории", ORIGINAL_DATE));
-        JsonFileStorage storage = new JsonFileStorage(directory.resolve("users.json"));
+        Path file = directory.resolve("users.json");
+        JsonFileStorage storage = new JsonFileStorage(file);
         storage.save(List.of(original));
 
+        ObjectNode json = (ObjectNode) mapper.readTree(file.toFile());
+        ((ArrayNode) json.at("/users/0/wallet/categories")).removeAll();
+        mapper.writeValue(file.toFile(), json);
         IOException error = assertThrows(IOException.class, storage::load);
         assertTrue(error.getMessage().contains("Категория расходов 'Отдельная' для бюджета не найдена"));
 
-        original.getWallet().addCategory(original.getWallet().getBudgets().get("Отдельная").getCategory());
         storage.save(List.of(original));
         Wallet restored = storage.load().getFirst().getWallet();
         assertEquals(1, restored.getCategories().size());
@@ -146,6 +151,18 @@ class JsonFileStorageTest {
         assertEquals(original.getWallet().getTotalExpenses(), restored.getExpensesByCategory(referenceName));
         assertEquals(original.getWallet().getRemainingBudget("Еда"), restored.getRemainingBudget(referenceName));
         assertEquals(ORIGINAL_DATE, restored.getTransactions().getFirst().getCreatedAt());
+
+        restored.updateCategory(category, "Продукты", TransactionType.EXPENSE);
+        storage.save(List.of(User.restore("alice", credentials.getPasswordHash(),
+                credentials.getPasswordSalt(), restored)));
+        Wallet reloaded = storage.load().getFirst().getWallet();
+        assertEquals(original.getWallet().getBalance(), reloaded.getBalance());
+        assertEquals(original.getWallet().getRemainingBudget("Еда"), reloaded.getRemainingBudget("Продукты"));
+        assertEquals("Продукты", reloaded.getTransactions().get(1).getCategory());
+        assertEquals(original.getWallet().getTransactions().get(1).getCreatedAt(),
+                reloaded.getTransactions().get(1).getCreatedAt());
+        assertSame(reloaded.findCategory("Продукты", TransactionType.EXPENSE),
+                reloaded.getBudgets().get("Продукты").getCategory());
     }
 
     @Test

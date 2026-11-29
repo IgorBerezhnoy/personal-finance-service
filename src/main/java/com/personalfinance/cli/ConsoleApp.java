@@ -3,6 +3,7 @@ package com.personalfinance.cli;
 import com.personalfinance.model.*;
 import com.personalfinance.persistence.JsonFileStorage;
 import com.personalfinance.service.AuthService;
+import com.personalfinance.service.CategoryService;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -13,12 +14,14 @@ public class ConsoleApp {
     private final Scanner scanner;
     private final AuthService authService;
     private final JsonFileStorage storage;
+    private final CategoryService categoryService;
     private boolean isRunning;
 
     public ConsoleApp(AuthService authService, JsonFileStorage storage) {
         this.scanner = new Scanner(System.in);
         this.authService = authService;
         this.storage = storage;
+        this.categoryService = new CategoryService();
         isRunning = true;
     }
 
@@ -59,6 +62,8 @@ public class ConsoleApp {
             case "transactions" -> handleShowTransactions();
             case "category-add" -> handleAddCategory();
             case "category-list" -> handleListCategories();
+            case "category-edit" -> handleEditCategory();
+            case "category-remove" -> handleRemoveCategory();
             case "budget-set" -> handleSetBudget();
             case "budget-list" -> handleListBudgets();
             case "stats" -> handleShowStatistics();
@@ -271,23 +276,14 @@ public class ConsoleApp {
         System.out.print("Название категории: ");
         String name = scanner.nextLine().trim();
 
-        System.out.print("Тип категории (доходы/расходы): ");
-        String input = scanner.nextLine().trim().toLowerCase();
-
-        TransactionType type;
-
-        switch (input) {
-            case "доходы" -> type = TransactionType.INCOME;
-            case "расходы" -> type = TransactionType.EXPENSE;
-            default -> {
-                System.out.println("Ошибка: укажите 'доходы' или 'расходы'.");
-                return;
-            }
+        TransactionType type = readCategoryType("Тип категории (доходы/расходы): ");
+        if (type == null) {
+            return;
         }
 
         try {
             Category category = new Category(type, name);
-            user.getWallet().addCategory(category);
+            categoryService.addCategory(user.getWallet(), category);
 
             System.out.println("Категория успешно добавлена!");
         } catch (IllegalArgumentException e) {
@@ -318,6 +314,79 @@ public class ConsoleApp {
                     : "Расход";
 
             System.out.println("- " + category.getName() + " (" + type + ")");
+        }
+    }
+
+    private void handleEditCategory() {
+        User user = authService.getCurrentUser();
+        if (user == null) {
+            System.out.println("Сначала войдите в учётную запись.");
+            return;
+        }
+
+        System.out.print("Текущее название категории: ");
+        String name = scanner.nextLine().strip();
+        TransactionType type = readCategoryType("Текущий тип (доходы/расходы): ");
+        if (type == null) {
+            return;
+        }
+
+        try {
+            Wallet wallet = user.getWallet();
+            if (categoryService.findCategory(wallet, name, type) == null) {
+                System.out.println("Ошибка: категория не найдена.");
+                return;
+            }
+            System.out.print("Новое название категории: ");
+            String newName = scanner.nextLine().strip();
+            TransactionType newType = readCategoryType("Новый тип (доходы/расходы): ");
+            if (newType == null) {
+                return;
+            }
+
+            categoryService.updateCategory(wallet, name, type, newName, newType);
+            System.out.println("Категория успешно изменена!");
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            System.out.println("Ошибка: " + e.getMessage());
+        }
+    }
+
+    private void handleRemoveCategory() {
+        User user = authService.getCurrentUser();
+        if (user == null) {
+            System.out.println("Сначала войдите в учётную запись.");
+            return;
+        }
+
+        System.out.print("Название категории: ");
+        String name = scanner.nextLine().strip();
+        TransactionType type = readCategoryType("Тип категории (доходы/расходы): ");
+        if (type == null) {
+            return;
+        }
+
+        try {
+            categoryService.removeCategory(user.getWallet(), name, type);
+            System.out.println("Категория успешно удалена!");
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            System.out.println("Ошибка: " + e.getMessage());
+        }
+    }
+
+    private TransactionType readCategoryType(String prompt) {
+        System.out.print(prompt);
+        String input = scanner.nextLine().strip().toLowerCase(Locale.ROOT);
+        switch (input) {
+            case "доходы" -> {
+                return TransactionType.INCOME;
+            }
+            case "расходы" -> {
+                return TransactionType.EXPENSE;
+            }
+            default -> {
+                System.out.println("Ошибка: укажите 'доходы' или 'расходы'.");
+                return null;
+            }
         }
     }
 
@@ -579,6 +648,8 @@ public class ConsoleApp {
 
                   category-add  - Создать категорию доходов или расходов
                   category-list - Показать список категорий
+                  category-edit - Изменить название или тип категории
+                  category-remove - Удалить неиспользуемую категорию
 
                   stats         - Показать доходы, расходы и финансовую статистику
                   budget-status - Проверить состояние бюджетов и предупреждения

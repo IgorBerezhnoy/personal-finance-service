@@ -2,7 +2,6 @@
 package com.personalfinance.service;
 
 import com.personalfinance.model.Category;
-import com.personalfinance.model.Transaction;
 import com.personalfinance.model.TransactionType;
 import com.personalfinance.model.Wallet;
 
@@ -44,32 +43,17 @@ public class CategoryService {
             );
         }
 
-        String normalizedName = Category.normalizeName(name);
-
-        for (Transaction transaction : wallet.getTransactions()) {
-            if (transaction.getType() == type
-                    && Category.normalizeName(transaction.getCategory()).equals(normalizedName)) {
-                throw new IllegalStateException(
-                        "Нельзя удалить категорию с существующими операциями"
-                );
-            }
-        }
-
-        if (type == TransactionType.EXPENSE) {
-            boolean hasBudget = wallet.getBudgets().values().stream()
-                    .anyMatch(budget ->
-                            Category.normalizeName(budget.getCategory().getName())
-                                    .equals(normalizedName)
-                    );
-
-            if (hasBudget) {
-                throw new IllegalStateException(
-                        "Нельзя удалить категорию с установленным бюджетом"
-                );
-            }
-        }
-
         wallet.removeCategory(category);
+    }
+
+    public Category updateCategory(Wallet wallet, String name, TransactionType type,
+                                   String newName, TransactionType newType) {
+        validateWallet(wallet);
+        Category category = wallet.findCategory(name, type);
+        if (category == null) {
+            throw new IllegalArgumentException("Категория '" + name + "' не найдена");
+        }
+        return wallet.updateCategory(category, newName, newType);
     }
 
     private void validateWallet(Wallet wallet) {
